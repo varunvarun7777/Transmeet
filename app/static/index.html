@@ -10,13 +10,17 @@
   <link rel="preload" href="fonts/instrument-serif-400.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="fonts/geist-400.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="style.css">
+  <script src="theme.js"></script>
 </head>
 <body>
   <!-- ======================= LOBBY ======================= -->
   <div id="lobby" class="lobby">
     <header class="lobby-head">
       <span class="wordmark">transmeet</span>
-      <span id="serverState" class="server-state">Connecting to server…</span>
+      <div class="head-right">
+        <span id="serverState" class="server-state">Connecting to server…</span>
+        <button type="button" class="theme-btn"></button>
+      </div>
     </header>
 
     <main class="lobby-main">
@@ -63,7 +67,7 @@
         <label class="check">
           <input type="checkbox" id="voiceLobby">
           <span class="switch" aria-hidden="true"></span>
-          <span>Speak translations aloud<small id="voiceLobbyNote">The other person's words are read out in your caption language, like an interpreter.</small></span>
+          <span>Speak translations aloud<small id="voiceLobbyNote">Everyone else's words are read out in your caption language, like an interpreter.</small></span>
         </label>
 
         <button id="joinBtn" class="join" type="submit">
@@ -92,20 +96,19 @@
         <span id="connState" class="conn warn"><i></i><b>Connecting</b></span>
         <span id="mtState" class="mono dim"></span>
         <span id="latencyChip" class="mono dim" title="Average time from end of speech to caption">avg latency <b>–</b></span>
+        <button type="button" class="theme-btn"></button>
       </div>
     </header>
 
     <section class="stage">
       <div class="main-col">
         <div class="remote-wrap">
-          <video id="remoteVideo" autoplay playsinline></video>
-          <div id="remoteAvatar" class="avatar-wrap hidden"><span class="avatar big" data-initial></span></div>
+          <div id="tiles" class="tiles"></div>
           <div id="waiting" class="waiting">
             <p class="waiting-title">Waiting for someone to join</p>
             <p class="waiting-text">Share the room link. Your own captions already work, so you can speak to test them.</p>
             <button id="copyLink2" class="pill-btn">Copy invite link</button>
           </div>
-          <div id="remoteName" class="name-tag hidden"></div>
           <div id="banner" class="banner hidden" role="status">
             <i class="banner-dot"></i>
             <span id="bannerText"></span>
@@ -132,6 +135,8 @@
             <span class="pair-arrow" aria-hidden="true">→</span>
             <select id="captionLangCall" aria-label="Captions in"></select>
           </div>
+          <button id="peopleBtn" class="round on" title="Participants (P)" aria-label="Participants"></button>
+          <button id="chatBtn" class="round on" title="Chat (H)" aria-label="Chat"></button>
           <button id="shareBtn" class="round on share" title="Share your screen" aria-label="Share screen"></button>
           <button id="settingsBtn" class="round on" title="Caption and voice settings" aria-label="Settings" aria-expanded="false"></button>
           <button id="sideBtn" class="round on side-toggle" title="Show / hide transcript (T)" aria-label="Transcript"></button>
@@ -176,25 +181,46 @@
             <button class="pill-btn" type="submit">Save</button>
           </form>
           <p class="hint">Helps the recogniser spell names and jargon. Shared with everyone in the room.</p>
-          <p class="hint mono">Keys: M mic · V camera · C captions · S voice · T transcript</p>
+          <p class="hint mono">Keys: M mic · V camera · C captions · S voice · T transcript · H chat · P participants</p>
         </div>
       </div>
 
       <aside id="sidebar" class="sidebar">
-        <div class="side-head">
-          <h2>Transcript</h2>
-          <span class="exports">
-            <button id="download" class="link-btn underline" title="Download transcript as text">.txt</button>
-            <button id="downloadSrt" class="link-btn underline" title="Download subtitles (SRT) with call timings">.srt</button>
-          </span>
+        <div class="side-tabs" role="tablist">
+          <button type="button" role="tab" data-tab="transcript" class="on" aria-selected="true">Transcript</button>
+          <button type="button" role="tab" data-tab="chat" aria-selected="false">Chat<i id="chatBadge" class="badge hidden"></i></button>
+          <button type="button" role="tab" data-tab="people" aria-selected="false">People<span id="peopleCount" class="count">1</span></button>
         </div>
-        <div class="legend mono"><span class="k pause"></span>Pause<span class="k asr"></span>ASR<span class="k mt"></span>MT</div>
-        <ol id="transcript" class="transcript"></ol>
-        <button id="newCaps" class="new-caps hidden" type="button">New captions ↓</button>
-        <form id="chatForm" class="chat" autocomplete="off">
-          <input id="chatInput" maxlength="500" placeholder="Type a message, it's translated for them" aria-label="Message">
-          <button id="chatSend" type="submit" title="Send" aria-label="Send"></button>
-        </form>
+
+        <section id="tab-transcript" class="side-panel panel-transcript" role="tabpanel">
+          <div class="side-head">
+            <h2>Transcript</h2>
+            <span class="exports">
+              <button id="download" class="link-btn underline" title="Download transcript as text">.txt</button>
+              <button id="downloadSrt" class="link-btn underline" title="Download subtitles (SRT) with call timings">.srt</button>
+            </span>
+          </div>
+          <div class="legend mono"><span class="k pause"></span>Pause<span class="k asr"></span>ASR<span class="k mt"></span>MT</div>
+          <ol id="transcript" class="transcript"></ol>
+          <button id="newCaps" class="new-caps hidden" type="button">New captions ↓</button>
+        </section>
+
+        <section id="tab-chat" class="side-panel panel-chat hidden" role="tabpanel">
+          <div class="side-head">
+            <h2>Chat</h2>
+            <label class="chat-lang mono">Show in <select id="chatLang" aria-label="Show chat in"></select></label>
+          </div>
+          <ol id="chatList" class="transcript chat-list"></ol>
+          <form id="chatForm" class="chat" autocomplete="off">
+            <input id="chatInput" maxlength="500" placeholder="Type a message, everyone reads it in their language" aria-label="Message">
+            <button id="chatSend" type="submit" title="Send" aria-label="Send"></button>
+          </form>
+        </section>
+
+        <section id="tab-people" class="side-panel panel-people hidden" role="tabpanel">
+          <div class="side-head"><h2>Participants</h2></div>
+          <ul id="peopleList" class="people"></ul>
+        </section>
       </aside>
     </section>
   </div>

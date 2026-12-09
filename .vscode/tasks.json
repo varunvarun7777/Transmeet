@@ -1,0 +1,38 @@
+{
+  // "Start Transmeet" (Ctrl+Shift+B, or Terminal > Run Task) does what Transmeet.bat does,
+  // inside VS Code: the server runs in a VS Code terminal and the website opens in your
+  // browser once the models are loaded. It also starts by itself when this folder opens,
+  // once you allow automatic tasks. Stop the server with Ctrl+C in its terminal (or the
+  // trash-can icon). If Transmeet is already running elsewhere, it only opens the website.
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Start Transmeet",
+      "dependsOn": ["Transmeet server", "Open Transmeet in browser"],
+      "dependsOrder": "parallel",
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": [],
+      "runOptions": { "runOn": "folderOpen", "instanceLimit": 1 }
+    },
+    {
+      "label": "Transmeet server",
+      "type": "shell",
+      "command": "${workspaceFolder}\\Transmeet.bat",
+      "args": ["server"],
+      "options": { "shell": { "executable": "cmd.exe", "args": ["/d", "/c"] } },
+      "isBackground": true,
+      "problemMatcher": [],
+      "presentation": { "reveal": "always", "panel": "dedicated", "clear": true },
+      "runOptions": { "instanceLimit": 1 }
+    },
+    {
+      "label": "Open Transmeet in browser",
+      "type": "shell",
+      "command": "node",
+      "args": ["${workspaceFolder}\\scripts\\dev.cjs", "--wait-open"],
+      "options": { "shell": { "executable": "cmd.exe", "args": ["/d", "/c"] } },
+      "problemMatcher": [],
+      "presentation": { "reveal": "silent", "panel": "dedicated" }
+    }
+  ]
+}

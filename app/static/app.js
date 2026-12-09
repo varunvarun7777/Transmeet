@@ -8,9 +8,7 @@ const state = {
   ws: null,
   myId: null,
   room: null,
-  peer: null,            // { id, name, lang, captionLang }
-  pc: null,              // RTCPeerConnection
-  pendingIce: [],
+  peers: new Map(),      // id -> { info: { id, name, lang, captionLang }, pc, pendingIce, tile, video, cam }
   audioCtx: null,
   leaving: false,
   latencies: [],
@@ -22,9 +20,12 @@ const state = {
   meterCtx: null,
   startedAt: 0,          // when this call started (SRT timestamps)
   prefs: {},             // voice + caption settings, see loadPrefs()
-  voiceOn: false,        // read the other person's translated words aloud
+  voiceOn: false,        // read everyone else's translated words aloud
   speech: { queue: [], playing: null, ctx: null },
   screen: null,          // screen-share stream while sharing
+  chats: [],             // typed messages: { seg, name, mine, src, text, time, texts: {lang: text}, li }
+  tab: "transcript",     // sidebar tab on show
+  unread: 0,             // chat messages not seen yet
 };
 
 const ICON = {
@@ -39,6 +40,8 @@ const ICON = {
   screen: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4M9 10l3-3 3 3M12 7v6"/></svg>',
   gear: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>',
   send: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>',
+  people: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.5"/><path d="M3 20a6 6 0 0 1 12 0M16 4.6a3.5 3.5 0 0 1 0 6.8M18 14.4A6 6 0 0 1 21 20"/></svg>',
+  chat: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v11H9l-5 4z"/><path d="M8 9h8M8 12h5"/></svg>',
   play: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
 };
 
@@ -237,6 +240,10 @@ async function join() {
   $("voiceBtn").title = "Speak translations aloud (S)";
   $("shareBtn").innerHTML = ICON.screen;
   $("settingsBtn").innerHTML = ICON.gear;
+  $("peopleBtn").innerHTML = ICON.people;
+  $("chatBtn").innerHTML = ICON.chat + '<i id="chatBtnBadge" class="badge hidden"></i>';
+  fillChatLang();
+  renderPeople();
   $("chatSend").innerHTML = ICON.send;
   if (!navigator.mediaDevices.getDisplayMedia) $("shareBtn").classList.add("hidden");
   bindCallControls();
@@ -253,16 +260,16 @@ function bindCallControls() {
     $("ccBtn").classList.toggle("on", state.captionsOn);
     $("captions").classList.toggle("off", !state.captionsOn);
   };
-  $("sideBtn").onclick = () => {
-    const stage = document.querySelector(".stage");
-    stage.classList.toggle("no-side");
-    $("sideBtn").classList.toggle("on", !stage.classList.contains("no-side"));
-  };
-  $("langCall").onchange = () => { save("lang", $("langCall").value); send({ type: "update", lang: $("langCall").value }); };
+  $("sideBtn").onclick = () => setSidebar(!sidebarOpen());
+  for (const b of document.querySelectorAll(".side-tabs button")) b.onclick = () => showTab(b.dataset.tab);
+  $("chatLang").onchange = () => { save("chatLang", $("chatLang").value); renderAllChats(); };
+  $("langCall").onchange = () => { save("lang", $("langCall").value); send({ type: "update", lang: $("langCall").value }); renderPeople(); };
   $("captionLangCall").onchange = () => {
     save("captionLang", $("captionLangCall").value);
     send({ type: "update", captionLang: $("captionLangCall").value });
     fillVoices();
+    renderPeople();
+    fillChatLang();
   };
   $("copyLink").onclick = copyInvite;
   $("copyLink2").onclick = copyInvite;
@@ -271,6 +278,8 @@ function bindCallControls() {
   $("voiceBtn").onclick = () => setVoice(!state.voiceOn);
   $("shareBtn").onclick = toggleShare;
   $("settingsBtn").onclick = () => toggleSettings();
+  $("peopleBtn").onclick = () => toggleTab("people");
+  $("chatBtn").onclick = () => toggleTab("chat");
   $("chatForm").onsubmit = (e) => {
     e.preventDefault();
     const text = $("chatInput").value.trim();
@@ -368,7 +377,7 @@ function connect() {
   ws.onclose = () => {
     clearInterval(state.pingTimer);
     state.myId = null;
-    closePeer();
+    removeAllPeers();
     if (state.leaving) return;
     setConn("Offline", "bad", "reconnecting");
     setTimeout(connect, 2000);
@@ -380,23 +389,26 @@ async function onMessage(m) {
     case "joined":
       state.myId = m.id;
       $("vocab").value = m.vocab || "";
-      setConn("Ready", "warn", "waiting for peer");
-      // the newcomer starts the WebRTC negotiation with whoever is already there
-      for (const p of m.peers) { setPeer(p); await startPeer(true); }
+      // the newcomer starts a WebRTC connection with each person already there
+      for (const p of m.peers) { addPeer(p); await startPeer(p.id, true); }
+      renderPeople();                // now with my id, so my own row can light up when I talk
+      updateConn();
       break;
     case "peer-joined":
-      setPeer(m.peer);
+      addPeer(m.peer);
       toast(`${m.peer.name} joined` + (m.peer.lang === "auto" ? "" : ` (speaks ${langName(m.peer.lang)})`));
-      await startPeer(false);
+      await startPeer(m.peer.id, false);
       break;
     case "peer-updated":
       if (m.peer.id === state.myId) break;
-      setPeer(m.peer);
+      addPeer(m.peer);
       break;
-    case "peer-left":
-      if (state.peer?.id === m.id) toast(`${state.peer.name} left`);
-      closePeer();
+    case "peer-left": {
+      const p = state.peers.get(m.id);
+      if (p) toast(`${p.info.name} left`);
+      removePeer(m.id);
       break;
+    }
     case "signal":
       await onSignal(m.from, m.data);
       break;
@@ -415,7 +427,12 @@ async function onMessage(m) {
         state.meSpeaking = m.speaking;
         $("hearing").classList.toggle("hidden", !m.speaking);
       }
-      else $("remoteName").classList.toggle("talking", m.speaking);
+      else {
+        const p = state.peers.get(m.id);
+        p?.tile.classList.toggle("talking", m.speaking);
+        p?.tile.querySelector(".name-tag").classList.toggle("talking", m.speaking);
+      }
+      document.querySelector(`#peopleList li[data-id="${CSS.escape(m.id)}"]`)?.classList.toggle("talking", m.speaking);
       break;
     case "lang-hint":
       showBanner("lang", `You selected ${langName(m.selected)}, but it sounds like you are speaking ` +
@@ -423,6 +440,7 @@ async function onMessage(m) {
         $("langCall").value = m.detected;
         save("lang", m.detected);
         send({ type: "update", lang: m.detected });
+        renderPeople();
         toast(`Now transcribing you as ${langName(m.detected)}`);
       });
       break;
@@ -434,26 +452,193 @@ async function onMessage(m) {
   }
 }
 
-function setPeer(p) {
-  state.peer = p;
-  const tag = $("remoteName");
-  tag.innerHTML = '<span class="bars" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span></span><span class="lang"></span>';
-  tag.children[1].textContent = p.name;
-  tag.children[2].textContent = `· ${p.lang === "auto" ? "auto-detect" : langName(p.lang)}`;
-  tag.classList.remove("hidden");
-  $("remoteAvatar").firstElementChild.dataset.initial = initial(p.name) || "·";
-  updateRemoteAvatar();
+// ------------------------------------------------------------------ people in the call
+// Each other person gets a video tile and their own WebRTC connection (a mesh).
+function addPeer(info) {
+  let p = state.peers.get(info.id);
+  if (!p) {
+    const tile = document.createElement("div");
+    tile.className = "tile";
+    tile.innerHTML = '<video autoplay playsinline></video>' +
+      '<div class="avatar-wrap"><span class="avatar big" data-initial></span></div>' +
+      '<div class="name-tag"><span class="bars" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span></span><span class="lang"></span></div>';
+    $("tiles").appendChild(tile);
+    p = { tile, video: tile.querySelector("video"), pc: null, pendingIce: [], cam: undefined };
+    state.peers.set(info.id, p);
+  }
+  p.info = info;
+  const tag = p.tile.querySelector(".name-tag");
+  tag.children[1].textContent = info.name;
+  tag.children[2].textContent = `· ${info.lang === "auto" ? "auto-detect" : langName(info.lang)}`;
+  p.tile.querySelector(".avatar").dataset.initial = initial(info.name) || "·";
+  updateAvatar(p);
+  layoutTiles();
+  renderPeople();
 }
 
-function updateRemoteAvatar() {
-  // the avatar stands in for the other person's video until it arrives, or while their camera is off
-  const hasVideo = $("remoteVideo").srcObject && state.remoteCam !== false;
-  $("remoteAvatar").classList.toggle("hidden", !state.peer || hasVideo);
+function removePeer(id) {
+  const p = state.peers.get(id);
+  if (!p) return;
+  p.pc?.close();
+  p.tile.remove();
+  state.peers.delete(id);
+  layoutTiles();
+  renderPeople();
+  updateConn();
 }
 
-function sendCamState() {
-  // tell the other side when the camera goes off; a disabled track would otherwise just show black
-  if (state.peer) send({ type: "signal", to: state.peer.id, data: { cam: !!(state.screen || state.stream?.getVideoTracks()[0]?.enabled) } });
+function removeAllPeers() {
+  for (const id of [...state.peers.keys()]) removePeer(id);
+}
+
+function layoutTiles() {
+  const n = state.peers.size;
+  $("tiles").dataset.count = n;
+  $("waiting").classList.toggle("hidden", n > 0);
+  $("captions").classList.toggle("multi", n > 1);   // name each caption once several people talk
+}
+
+// ------------------------------------------------------------------ participants
+// everyone in the call, in the sidebar's People tab; a dot lights up while they speak
+function renderPeople() {
+  const spoken = (code) => code === "auto" ? "auto-detect" : langName(code);
+  const people = [{ id: state.myId, name: `${state.name} (you)`, lang: $("langCall").value, captionLang: $("captionLangCall").value }];
+  for (const p of state.peers.values()) people.push(p.info);
+  $("peopleCount").textContent = people.length;
+  $("peopleList").replaceChildren(...people.map((p) => {
+    const li = document.createElement("li");
+    li.dataset.id = p.id || "";
+    const who = document.createElement("span");
+    who.className = "who";
+    who.innerHTML = '<i class="dot"></i>';
+    who.append(p.name);
+    const detail = document.createElement("small");
+    detail.textContent = `Speaks ${spoken(p.lang)} · captions in ${langName(p.captionLang)}`;
+    li.append(who, detail);
+    return li;
+  }));
+}
+
+// ------------------------------------------------------------------ sidebar tabs
+const sidebarOpen = () => !document.querySelector(".stage").classList.contains("no-side");
+
+function setSidebar(open) {
+  document.querySelector(".stage").classList.toggle("no-side", !open);
+  $("sideBtn").classList.toggle("on", open);
+  if (open && state.tab === "chat") markChatRead();
+}
+
+function showTab(tab) {
+  state.tab = tab;
+  for (const b of document.querySelectorAll(".side-tabs button")) {
+    b.classList.toggle("on", b.dataset.tab === tab);
+    b.setAttribute("aria-selected", b.dataset.tab === tab);
+  }
+  for (const name of ["transcript", "chat", "people"]) $(`tab-${name}`).classList.toggle("hidden", name !== tab);
+  setSidebar(true);
+  if (tab === "chat") $("chatList").scrollTop = $("chatList").scrollHeight;
+}
+
+// the People and Chat buttons open their tab, or close the sidebar if it is already showing
+function toggleTab(tab) {
+  if (sidebarOpen() && state.tab === tab) setSidebar(false);
+  else showTab(tab);
+}
+
+// ------------------------------------------------------------------ chat
+// Typed messages get their own tab. Each one arrives already translated into my caption
+// language; "Show in" can switch the whole chat to any other language (or the original).
+function fillChatLang() {
+  const sel = $("chatLang");
+  const keep = sel.value || load("chatLang") || "mine";
+  sel.innerHTML = `<option value="mine">My caption language</option><option value="orig">Original (as typed)</option>` +
+    state.config.languages.map((l) => `<option value="${l.code}">${l.name}</option>`).join("");
+  sel.value = keep;
+  if (!sel.value) sel.value = "mine";
+  renderAllChats();
+}
+
+const chatTarget = () => $("chatLang").value === "mine" ? $("captionLangCall").value : $("chatLang").value;
+
+// the message in `lang`: a string when known, a Promise while the server translates it
+function chatText(c, lang) {
+  if (lang === "orig" || lang === c.src) return c.text;
+  if (!(lang in c.texts)) {
+    c.texts[lang] = fetch("api/translate", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: c.text, source: c.src, target: lang }),
+    }).then((r) => r.json()).then((j) => j.text).catch(() => null)
+      .then((t) => { if (t == null) delete c.texts[lang]; else c.texts[lang] = t; return t; });
+  }
+  return c.texts[lang];
+}
+
+function addChat(m, time) {
+  const mine = m.speaker === state.myId;
+  const c = { seg: m.seg, name: mine ? "You" : m.name, mine, src: m.src, text: m.text, time, texts: {} };
+  if (m.translated) c.texts[m.tgt] = m.translated;
+  c.li = document.createElement("li");
+  c.li.className = mine ? "mine" : "";
+  $("chatList").appendChild(c.li);
+  state.chats.push(c);
+  renderChat(c);
+  const list = $("chatList");
+  list.scrollTop = list.scrollHeight;
+  if (!mine && !(sidebarOpen() && state.tab === "chat")) setUnread(state.unread + 1);
+}
+
+async function renderChat(c) {
+  const lang = chatTarget();
+  const show = (t) => state.prefs.romanize ? romanize(t) : t;
+  const draw = (text, note) => {
+    c.li.innerHTML = '<div class="meta"><span><b></b> · <span class="src"></span></span><span class="time"></span></div><div class="t"></div>';
+    c.li.querySelector("b").textContent = c.name;
+    c.li.querySelector(".src").textContent = langName(c.src);
+    c.li.querySelector(".time").textContent = c.time;
+    c.li.querySelector(".t").textContent = show(text ?? c.text);
+    if (note) {
+      const tr = document.createElement("div");
+      tr.className = "o tr";
+      tr.textContent = note;
+      c.li.appendChild(tr);
+    } else if (text && text !== c.text) {
+      const o = document.createElement("div");
+      o.className = "o";
+      o.textContent = show(c.text);
+      c.li.appendChild(o);
+    }
+  };
+  const pending = chatText(c, lang);
+  if (pending instanceof Promise) draw(null, `translating to ${langName(lang)}…`);
+  const text = await pending;
+  if (chatTarget() !== lang) return;          // the language was changed again meanwhile
+  draw(text, text == null ? `could not translate to ${langName(lang)}` : "");
+}
+
+function renderAllChats() {
+  for (const c of state.chats) renderChat(c);
+}
+
+function setUnread(n) {
+  state.unread = n;
+  for (const id of ["chatBadge", "chatBtnBadge"]) {
+    $(id).textContent = n > 9 ? "9+" : n;
+    $(id).classList.toggle("hidden", !n);
+  }
+}
+
+function markChatRead() { setUnread(0); }
+
+function updateAvatar(p) {
+  // the avatar stands in for someone's video until it arrives, or while their camera is off
+  const hasVideo = p.video.srcObject && p.cam !== false;
+  p.tile.querySelector(".avatar-wrap").classList.toggle("hidden", !!hasVideo);
+}
+
+function sendCamState(to) {
+  // tell the others when the camera goes off; a disabled track would otherwise just show black
+  const cam = !!(state.screen || state.stream?.getVideoTracks()[0]?.enabled);
+  for (const id of to ? [to] : state.peers.keys()) send({ type: "signal", to: id, data: { cam } });
 }
 
 function setConn(label, cls, detail = "") {
@@ -472,75 +657,71 @@ function updateMtChip() {
 }
 
 // ------------------------------------------------------------------ WebRTC
-async function startPeer(initiator) {
-  closePeer(true);
+async function startPeer(id, initiator) {
+  const p = state.peers.get(id);
+  p.pc?.close();
   const pc = new RTCPeerConnection({ iceServers: state.config.iceServers });
-  state.pc = pc;
-  state.pendingIce = [];
+  p.pc = pc;
+  p.pendingIce = [];
   // Only the newcomer makes offers; this fires once the tracks below are added.
   pc.onnegotiationneeded = async () => {
     if (!initiator) return;
     await pc.setLocalDescription(await pc.createOffer());
-    send({ type: "signal", to: state.peer.id, data: { sdp: pc.localDescription } });
+    send({ type: "signal", to: id, data: { sdp: pc.localDescription } });
   };
   for (const t of state.stream.getTracks()) {
     pc.addTrack(t.kind === "video" && state.screen ? state.screen.getVideoTracks()[0] : t, state.stream);
   }
-  sendCamState();
+  sendCamState(id);
 
-  pc.onicecandidate = (e) => { if (e.candidate) send({ type: "signal", to: state.peer.id, data: { candidate: e.candidate } }); };
+  pc.onicecandidate = (e) => { if (e.candidate) send({ type: "signal", to: id, data: { candidate: e.candidate } }); };
   pc.ontrack = (e) => {
-    $("remoteVideo").srcObject = e.streams[0];
-    $("waiting").classList.add("hidden");
-    updateRemoteAvatar();
+    p.video.srcObject = e.streams[0];
+    p.video.volume = state.speech.playing ? state.prefs.duck : 1;
+    updateAvatar(p);
   };
   pc.onconnectionstatechange = () => {
-    const s = pc.connectionState;
-    if (s === "connected") setConn("Live", "ok", "peer-to-peer");
-    else if (s === "failed") {
-      setConn("Live", "bad", "video blocked, captions only");
-      if (initiator) pc.restartIce?.();
-    } else if (s === "disconnected") setConn("Live", "warn", "connection unstable");
+    if (pc.connectionState === "failed" && initiator) pc.restartIce?.();
+    updateConn();
   };
 }
 
+function updateConn() {
+  if (!state.myId) return;
+  const states = [...state.peers.values()].map((p) => p.pc?.connectionState);
+  const n = states.length;
+  const live = states.filter((s) => s === "connected").length;
+  const failed = states.filter((s) => s === "failed").length;
+  if (!n) setConn("Ready", "warn", "waiting for others");
+  else if (failed) setConn("Live", "bad", n === 1 ? "video blocked, captions only" : `video blocked for ${failed}, captions still work`);
+  else if (live === n) setConn("Live", "ok", n === 1 ? "peer-to-peer" : `${n + 1} people`);
+  else if (states.includes("disconnected")) setConn("Live", "warn", "connection unstable");
+  else setConn("Connecting", "warn", `${live} of ${n} connected`);
+}
+
 async function onSignal(from, data) {
-  if ("cam" in data) {
-    if (state.peer?.id === from) { state.remoteCam = data.cam; updateRemoteAvatar(); }
-    return;
-  }
-  if (!state.pc || state.peer?.id !== from) return;
-  const pc = state.pc;
+  const p = state.peers.get(from);
+  if (!p) return;
+  if ("cam" in data) { p.cam = data.cam; updateAvatar(p); return; }
+  const pc = p.pc;
+  if (!pc) return;
   if (data.sdp) {
     await pc.setRemoteDescription(data.sdp);
     if (data.sdp.type === "offer") {
       await pc.setLocalDescription(await pc.createAnswer());
       send({ type: "signal", to: from, data: { sdp: pc.localDescription } });
     }
-    for (const c of state.pendingIce.splice(0)) await pc.addIceCandidate(c).catch(() => {});
+    for (const c of p.pendingIce.splice(0)) await pc.addIceCandidate(c).catch(() => {});
   } else if (data.candidate) {
     if (pc.remoteDescription) await pc.addIceCandidate(data.candidate).catch(() => {});
-    else state.pendingIce.push(data.candidate);
+    else p.pendingIce.push(data.candidate);
   }
-}
-
-function closePeer(keepPeerInfo = false) {
-  if (state.pc) { state.pc.close(); state.pc = null; }
-  if (keepPeerInfo) return;
-  state.peer = null;
-  $("remoteVideo").srcObject = null;
-  $("waiting").classList.remove("hidden");
-  $("remoteName").classList.add("hidden");
-  $("remoteName").classList.remove("talking");
-  state.remoteCam = undefined;
-  $("remoteAvatar").classList.add("hidden");
-  if (state.myId) setConn("Ready", "warn", "waiting for peer");
 }
 
 function leave() {
   state.leaving = true;
   state.ws?.close();
-  closePeer();
+  removeAllPeers();
   state.stream?.getTracks().forEach((t) => t.stop());
   location.href = location.pathname;
 }
@@ -561,9 +742,10 @@ function onCaption(m) {
   // ---- overlay
   let el = capEls.get(m.seg);
   if (!el) {
-    // one line per side: a new sentence replaces that speaker's previous caption
-    for (const [k, v] of capEls) if (v.classList.contains("mine") === mine) { v.remove(); capEls.delete(k); }
+    // one line per person: a new sentence replaces that speaker's previous caption
+    for (const [k, v] of capEls) if (v.dataset.speaker === m.speaker) { v.remove(); capEls.delete(k); }
     el = document.createElement("div");
+    el.dataset.speaker = m.speaker;
     capEls.set(m.seg, el);
     if (mine) $("captions").prepend(el); else $("captions").appendChild(el);
   }
@@ -578,6 +760,10 @@ function onCaption(m) {
     setTimeout(() => { el.remove(); capEls.delete(m.seg); }, 500);
   }, m.final ? 7000 : 4000);
 
+  const time = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" });
+  const sayLang = m.translated ? m.tgt : m.src;
+  if (m.chat) addChat(m, time);
+  else {
   // ---- transcript
   let li = listEls.get(m.seg);
   if (!li) {
@@ -587,7 +773,6 @@ function onCaption(m) {
   }
   li.className = `${mine ? "mine" : ""} ${m.final ? "" : "interim"}`;
   li.dataset.seg = m.seg;
-  const time = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" });
   li.innerHTML = `<div class="meta"><span><b></b> · <span class="src"></span>${m.chat ? ' <span class="typed">· typed</span>' : ""}</span>` +
     `<span>${time}${m.final ? `<button class="say" title="Read aloud">${ICON.play}</button>` : ""}</span></div><div class="t"></div>` +
     (showOrig ? '<div class="o"></div>' : "") + (m.final && m.timings ? '<div class="lat"></div>' : "");
@@ -595,7 +780,6 @@ function onCaption(m) {
   li.querySelector(".src").textContent = m.src === "auto" ? "typed" : langName(m.src);
   li.querySelector(".t").textContent = show(main) + (failed ? "  (not translated)" : "");
   if (showOrig) li.querySelector(".o").textContent = show(m.text);
-  const sayLang = m.translated ? m.tgt : m.src;
   if (m.final) li.querySelector(".say").onclick = () => speak({ seg: m.seg, text: main, lang: sayLang, manual: true });
   if (m.final && m.timings) {
     // bar split into pause / ASR (including queue wait) / MT, proportional to the total
@@ -607,6 +791,7 @@ function onCaption(m) {
     lat.title = `pause ${t.vadMs} + queue ${t.queueMs} + ASR ${t.asrMs} + MT ${t.mtMs} ms · ${(t.audioMs / 1000).toFixed(1)} s of audio`;
   }
   followTranscript(mine);
+  }
 
   if (m.final) {
     listEls.delete(m.seg);
@@ -882,7 +1067,7 @@ function stopSpeech() {
 
 function duckRemote(on) {
   // like an interpreter's booth: the original voice drops under the translation
-  $("remoteVideo").volume = on ? state.prefs.duck : 1;
+  for (const p of state.peers.values()) p.video.volume = on ? state.prefs.duck : 1;
 }
 
 function setSpeaking(item) {
@@ -896,14 +1081,14 @@ async function toggleShare() {
   if (state.screen) return stopShare();
   let screen;
   try { screen = await navigator.mediaDevices.getDisplayMedia({ video: true }); } catch { return; }
-  if (state.pc && !videoSender()) {
+  if (state.peers.size && !state.stream.getVideoTracks().length) {
     screen.getTracks().forEach((t) => t.stop());
     return toast("Screen sharing needs a camera on this device");
   }
   const track = screen.getVideoTracks()[0];
   state.screen = screen;
   track.onended = stopShare;
-  await videoSender()?.replaceTrack(track);
+  await Promise.all(videoSenders().map((s) => s.replaceTrack(track)));
   $("localVideo").srcObject = screen;
   $("localVideo").classList.add("screen");
   $("shareBtn").classList.add("sharing");
@@ -915,21 +1100,24 @@ async function stopShare() {
   if (!state.screen) return;
   state.screen.getTracks().forEach((t) => t.stop());
   state.screen = null;
-  await videoSender()?.replaceTrack(state.stream.getVideoTracks()[0] || null);
+  await Promise.all(videoSenders().map((s) => s.replaceTrack(state.stream.getVideoTracks()[0] || null)));
   $("localVideo").srcObject = state.stream;
   $("localVideo").classList.remove("screen");
   $("shareBtn").classList.remove("sharing");
   sendCamState();
 }
 
-const videoSender = () => state.pc?.getSenders().find((s) => s.track?.kind === "video");
+// the video sender of every connection, so a screen share reaches everyone
+const videoSenders = () => [...state.peers.values()]
+  .map((p) => p.pc?.getSenders().find((s) => s.track?.kind === "video")).filter(Boolean);
 
 // ------------------------------------------------------------------ shortcuts
 function onShortcut(e) {
   if (e.ctrlKey || e.metaKey || e.altKey || e.target.closest?.("input, select, textarea")) return;
   const act = {
     m: () => toggleMic(), v: () => toggleCam(), c: () => $("ccBtn").click(),
-    s: () => setVoice(!state.voiceOn), t: () => $("sideBtn").click(), escape: () => toggleSettings(false),
+    s: () => setVoice(!state.voiceOn), t: () => toggleTab("transcript"), p: () => toggleTab("people"),
+    h: () => toggleTab("chat"), escape: () => toggleSettings(false),
   }[e.key.toLowerCase()];
   if (act) { e.preventDefault(); act(); }
 }

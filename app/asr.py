@@ -120,7 +120,8 @@ class Transcriber:
             max_new_tokens=min(440, int(40 * seconds) + 16),
             language=language or None,
             task="transcribe",
-            beam_size=config.BEAM_SIZE,
+            # interims are replaced a moment later, so they decode greedily to come out sooner
+            beam_size=config.BEAM_SIZE if final else 1,
             # one retry at a higher temperature for finals; interims stay greedy
             temperature=[0.0, 0.4] if final else 0.0,
             condition_on_previous_text=False,

@@ -41,6 +41,7 @@ NAMES = {
 }
 # NLLB is trained on single sentences; longer input is split so nothing gets dropped.
 SENTENCE_END = re.compile(r"(?<=[.!?।॥？！。])\s+")
+DASH = re.compile(r"^\s*[-–—]\s*")
 
 
 class NLLBTranslator:
@@ -94,7 +95,8 @@ class NLLBTranslator:
         results = self.model.translate_batch(
             batch, target_prefix=[[CODES[target]]] * len(batch), beam_size=config.MT_BEAM,
             max_decoding_length=256, repetition_penalty=1.1)
-        return " ".join(self.sp.decode(r.hypotheses[0][1:]) for r in results).strip()
+        # NLLB learnt from film subtitles and sometimes opens with a dialogue dash ("- Te quiero.")
+        return " ".join(DASH.sub("", self.sp.decode(r.hypotheses[0][1:])) for r in results).strip()
 
     async def translate(self, text: str, source: str, target: str) -> str | None:
         if not text or source == target:

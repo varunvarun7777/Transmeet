@@ -37,6 +37,7 @@ SILENCE_MS = int(os.getenv("SILENCE_MS", "600"))            # pause that ends an
 MAX_SEGMENT_S = float(os.getenv("MAX_SEGMENT_S", "10"))     # force-cut long monologues
 INTERIM = _bool("INTERIM", True)                            # live "typing" captions while speaking
 INTERIM_MS = int(os.getenv("INTERIM_MS", "1200"))
+INTERIM_START_MS = int(os.getenv("INTERIM_START_MS", "1000"))  # speech needed before the first interim
 INTERIM_BUDGET_MS = int(os.getenv("INTERIM_BUDGET_MS", "1000"))  # skip interims costlier than this
 
 # Raise quiet speech (laptop mics, soft voices) to a steady level before Whisper.
@@ -72,6 +73,12 @@ MT_DEVICE = os.getenv("MT_DEVICE", WHISPER_DEVICE)
 MT_COMPUTE = os.getenv("MT_COMPUTE", "")                    # blank: int8_float16 on GPU, int8 on CPU
 MT_THREADS = int(os.getenv("MT_THREADS", "2"))
 MT_BEAM = int(os.getenv("MT_BEAM", "2"))
+# MT_ENGINE=hybrid: phrases of up to this many words go to LibreTranslate, longer ones to NLLB
+MT_SHORT_WORDS = int(os.getenv("MT_SHORT_WORDS", "4"))
+# ...and English <-> Hindi sentences to IndicTrans2 when these two models are set (HF repo or path)
+MT_INDIC_EN = os.getenv("MT_INDIC_EN", "")                  # English -> Indic
+MT_INDIC_TO_EN = os.getenv("MT_INDIC_TO_EN", "")            # Indic -> English
+MT_INDIC_DEVICE = os.getenv("MT_INDIC_DEVICE", MT_DEVICE)
 LT_URL = os.getenv("LT_URL", "http://libretranslate:5000").rstrip("/")
 LT_API_KEY = os.getenv("LT_API_KEY", "")
 LANGUAGES = _list("LANGUAGES", "en,hi,es,fr,de")
@@ -80,7 +87,9 @@ LANGUAGES = _list("LANGUAGES", "en,hi,es,fr,de")
 LOG_TRANSCRIPTS = _bool("LOG_TRANSCRIPTS", False)            # write caption text to server logs
 
 # --- Calls / WebRTC ---
-MAX_PEERS = int(os.getenv("MAX_PEERS", "2"))
+# Every browser sends its video to every other one (mesh), so a handful of people is the
+# practical limit before uploads and laptop CPUs struggle.
+MAX_PEERS = int(os.getenv("MAX_PEERS", "6"))
 STUN_URLS = _list("STUN_URLS", "stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302")
 TURN_URLS = _list("TURN_URLS", "")
 TURN_USERNAME = os.getenv("TURN_USERNAME", "")

@@ -1,0 +1,10 @@
+{
+  "name": "transmeet-local",
+  "private": true,
+  "description": "Shortcuts for running Transmeet on this PC (the app itself is Python).",
+  "scripts": {
+    "dev": "node scripts/dev.cjs",
+    "start": "node scripts/dev.cjs --no-open",
+    "open": "node scripts/dev.cjs --open-only"
+  }
+}

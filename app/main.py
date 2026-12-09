@@ -52,7 +52,9 @@ async def _wait_for_translator() -> None:
     t = time.monotonic()
     codes = [l["code"] for l in mt.languages()]
     pivot = "en" if "en" in codes else codes[0]
-    await asyncio.gather(*(mt.translate("Hello, how are you?", a, b)
+    # a short phrase and a sentence, so both engines of MT_ENGINE=hybrid get warmed up
+    await asyncio.gather(*(mt.translate(s, a, b)
+                           for s in ("Hello, how are you?", "Hello, how are you doing today?")
                            for c in codes if c != pivot for a, b in ((pivot, c), (c, pivot))))
     mt.cache.clear()
     log.info("translation models warmed up in %.1fs", time.monotonic() - t)
@@ -141,7 +143,7 @@ def maybe_interim(peer: Peer) -> None:
     if not config.INTERIM or peer.interim_busy or peer.pending or asr.busy >= config.ASR_WORKERS:
         return
     now = time.monotonic()
-    if now - peer.last_interim < config.INTERIM_MS / 1000 or now - peer.seg.started_at < 1.0:
+    if now - peer.last_interim < config.INTERIM_MS / 1000 or now - peer.seg.started_at < config.INTERIM_START_MS / 1000:
         return
     audio = peer.seg.current_audio()
     if audio is None:
@@ -395,7 +397,7 @@ async def get_config():
         "iceServers": config.ice_servers(),
         "languages": mt.languages(),
         "translator": mt.online,
-        "mt": "NLLB-200" if config.MT_ENGINE == "nllb" else "LibreTranslate",
+        "mt": {"nllb": "NLLB-200", "hybrid": "NLLB-200 + LibreTranslate"}.get(config.MT_ENGINE, "LibreTranslate"),
         "model": config.WHISPER_MODEL,
         "modelByLang": config.WHISPER_MODEL_BY_LANG,
         "maxPeers": config.MAX_PEERS,
@@ -427,6 +429,22 @@ async def stats():
     return JSONResponse(out)
 
 
+class TranslateRequest(BaseModel):
+    text: str
+    source: str
+    target: str
+
+
+@app.post("/api/translate")
+async def translate_text(req: TranslateRequest):
+    """On-demand translation for the chat panel, e.g. to read the chat in another language
+    than your captions. Runs on this server's own translator like everything else."""
+    offered = {l["code"] for l in mt.languages()}
+    if req.source not in offered or req.target not in offered or not req.text.strip():
+        return {"text": None}
+    return {"text": await mt.translate(req.text[:1000], req.source, req.target)}
+
+
 class SpeakRequest(BaseModel):
     text: str
     lang: str
@@ -446,6 +464,15 @@ async def speak(req: SpeakRequest):
     wav, took = out
     return Response(wav, media_type="audio/wav",
                     headers={"X-TTS-Ms": str(round(took * 1000)), "Cache-Control": "no-store"})
+
+
+@app.middleware("http")
+async def revalidate(request, call_next):
+    # Browsers otherwise reuse a cached app.js after an update, so the page and its new
+    # markup run an old script. no-cache makes them check first (the ETag keeps it cheap).
+    response = await call_next(request)
+    response.headers.setdefault("Cache-Control", "no-cache")
+    return response
 
 
 app.mount("/", StaticFiles(directory=Path(__file__).parent / "static", html=True), name="static")
